@@ -6,9 +6,17 @@
   const MAX_EXAM_MISTAKES = 20 - PASS_MIN_SCORE;
   const EXAM_SECONDS = 20 * 60;
 
-  const TOPIC_MAP = Object.fromEntries(window.EP_TOPICS.map(t => [t.id, t]));
-  const QUESTION_MAP = Object.fromEntries(window.EP_QUESTIONS.map(q => [q.id, q]));
-  const NOTE_MAP = Object.fromEntries((window.EP_NOTES || []).map(n => [n.id, n]));
+  function indexBy(arr, key) {
+    const map = {};
+    (arr || []).forEach(item => {
+      map[item[key]] = item;
+    });
+    return map;
+  }
+
+  const TOPIC_MAP = indexBy(window.EP_TOPICS, 'id');
+  const QUESTION_MAP = indexBy(window.EP_QUESTIONS, 'id');
+  const NOTE_MAP = indexBy(window.EP_NOTES || [], 'id');
 
   function getNoteForQuestion(qId) {
     const secId = window.EP_QUESTION_NOTE_MAP && window.EP_QUESTION_NOTE_MAP[qId];
@@ -23,9 +31,9 @@
       currentStreak: 0,
       bestStreak: 0,
       totalTimeSec: 0,
-      daily: {}, // 'YYYY-MM-DD' -> { total, correct, wrong, timeSec }
-      recentAnswers: [], // last 100 answers: { qId, ok, mode, ts }
-      sessions: [] // last 100 completed sessions
+      daily: {},
+      recentAnswers: [],
+      sessions: []
     };
   }
 
@@ -60,7 +68,6 @@
     merged.stats.recentAnswers = Array.isArray(merged.stats.recentAnswers) ? merged.stats.recentAnswers : [];
     merged.stats.sessions = Array.isArray(merged.stats.sessions) ? merged.stats.sessions : [];
 
-    // Migrate old progress format if needed
     let migratedTotal = 0;
     let migratedCorrect = 0;
     let migratedWrong = 0;
@@ -107,7 +114,7 @@
 
   // ==================== APP RUNTIME STATE ====================
   let activeTab = 'training'; // 'training' | 'tickets' | 'random' | 'stats'
-  let session = null; // active quiz session or null
+  let session = null;
   let timerHandle = null;
   let statsQFilter = 'problems'; // 'problems' | 'solved' | 'unseen' | 'mastered'
   let statsSessionFilter = 'all'; // 'all' | 'training' | 'ticket' | 'random'
@@ -232,7 +239,7 @@
     clearTimer();
     const shouldShuffle = store.shuffleOptions;
     session = {
-      mode, // 'training' | 'ticket' | 'random'
+      mode,
       title,
       subtitle,
       ticketId,
@@ -242,7 +249,7 @@
       index: 0,
       finished: false,
       timeRecorded: false,
-      reviewFilter: 'mistakes', // 'mistakes' | 'all'
+      reviewFilter: 'mistakes',
       startedAt: Date.now(),
       remainingSec: timed ? EXAM_SECONDS : 0,
       elapsedSec: 0
@@ -417,13 +424,209 @@
   }
 
   function importJsonString(rawText) {
-    const parsed = JSON.parse(String(rawText));
-    if (!parsed || typeof parsed !== 'object') throw new Error('Invalid JSON');
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) throw new Error('Пустой текст');
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object') throw new Error('Некорректный JSON');
     store = normalizeStore(parsed);
     saveStore();
     applyTheme();
+    closeBackupModal();
     render();
     alert('Статистика успешно восстановлена!');
+  }
+
+  // ==================== BACKUP / TRANSFER MODAL (E-READER FRIENDLY) ====================
+  function ensureBackupModal() {
+    let modal = document.getElementById('backupModal');
+    if (modal) return modal;
+
+    modal = document.createElement('div');
+    modal.id = 'backupModal';
+    modal.className = 'modal-backdrop hidden';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.innerHTML = `
+      <div class="modal-card search-modal">
+        <div class="modal-header">
+          <h2>Экспорт и импорт статистики</h2>
+          <button class="icon-btn" id="backupCloseBtn" type="button" aria-label="Закрыть">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div style="padding:16px 18px 20px;display:flex;flex-direction:column;gap:18px;">
+          <div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+              <strong style="font-size:14.5px;">1. Сохранить / перенести статистику</strong>
+              <span id="backupSizeLabel" style="font-family:var(--font-mono);font-size:12px;color:var(--text-soft);"></span>
+            </div>
+            <div class="action-group" style="margin-bottom:10px;">
+              <button class="btn btn-sm btn-primary" id="backupDownloadBtn" type="button">Скачать .json</button>
+              <a class="btn btn-sm" id="backupDataLink" style="text-decoration:none;">Скачать (старый браузер)</a>
+              <button class="btn btn-sm" id="backupCopyBtn" type="button">Скопировать всё</button>
+              <button class="btn btn-sm" id="backupSelectBtn" type="button">Выделить всё</button>
+            </div>
+            <textarea id="backupExportArea" readonly rows="5" style="width:100%;padding:10px;border-radius:10px;border:1.5px solid var(--border-strong);background:var(--bg);color:var(--text);font-family:var(--font-mono);font-size:11.5px;line-height:1.35;resize:vertical;word-break:break-all;"></textarea>
+            <div id="backupCopyStatus" style="margin-top:6px;font-size:12.5px;color:var(--text-soft);"></div>
+          </div>
+
+          <div style="border-top:1px solid var(--border);padding-top:16px;">
+            <strong style="font-size:14.5px;display:block;margin-bottom:8px;">2. Восстановить статистику</strong>
+            <div class="action-group" style="margin-bottom:10px;">
+              <button class="btn btn-sm" id="backupFileBtn" type="button">Загрузить файл (.json / .txt)</button>
+              <input type="file" id="backupFileInput" accept=".json,.txt,application/json,text/plain" class="hidden" />
+              <button class="btn btn-sm btn-primary" id="backupApplyTextBtn" type="button">Восстановить из текста ниже</button>
+            </div>
+            <textarea id="backupImportArea" rows="4" placeholder="Вставьте сюда скопированный JSON целиком и нажмите «Восстановить из текста ниже»..." style="width:100%;padding:10px;border-radius:10px;border:1.5px solid var(--border-strong);background:var(--bg);color:var(--text);font-family:var(--font-mono);font-size:11.5px;line-height:1.35;resize:vertical;"></textarea>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    modal.addEventListener('click', e => {
+      if (e.target.id === 'backupModal') closeBackupModal();
+    });
+    document.getElementById('backupCloseBtn').addEventListener('click', closeBackupModal);
+
+    // Download via Blob / Mobile Share
+    document.getElementById('backupDownloadBtn').addEventListener('click', async () => {
+      const json = JSON.stringify(store);
+      const fileName = `ep-stats-${getTodayKey()}.json`;
+      const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+      if (isMobile && navigator.canShare) {
+        try {
+          const txtFile = new File([json], `ep-stats-${getTodayKey()}.txt`, { type: 'text/plain' });
+          if (navigator.canShare({ files: [txtFile] })) {
+            await navigator.share({ files: [txtFile], title: 'Статистика ЭП Зачёт' });
+            return;
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+      }
+
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 60000);
+    });
+
+    // Copy from visible textarea (works on old e-reader browsers too)
+    document.getElementById('backupCopyBtn').addEventListener('click', async () => {
+      const area = document.getElementById('backupExportArea');
+      const status = document.getElementById('backupCopyStatus');
+      const json = area.value;
+      let copied = false;
+
+      try {
+        area.focus();
+        area.select();
+        if (area.setSelectionRange) area.setSelectionRange(0, json.length);
+        copied = document.execCommand('copy');
+      } catch (_) {}
+
+      if (!copied && navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+          await navigator.clipboard.writeText(json);
+          copied = true;
+        } catch (_) {}
+      }
+
+      if (copied) {
+        status.style.color = 'var(--success)';
+        status.textContent = `✓ Скопировано целиком (${json.length} симв.).`;
+      } else {
+        status.style.color = 'var(--warning)';
+        status.textContent = 'Текст выделен целиком — нажмите системную кнопку «Копировать» (или скачайте файл кнопкой «Скачать (старый браузер)»).';
+      }
+    });
+
+    // Select all manually
+    document.getElementById('backupSelectBtn').addEventListener('click', () => {
+      const area = document.getElementById('backupExportArea');
+      const status = document.getElementById('backupCopyStatus');
+      area.focus();
+      area.select();
+      if (area.setSelectionRange) area.setSelectionRange(0, area.value.length);
+      status.style.color = 'var(--primary)';
+      status.textContent = `Выделены все ${area.value.length} симв. — теперь нажмите «Копировать» в меню браузера.`;
+    });
+
+    // Import from file
+    const fileInput = document.getElementById('backupFileInput');
+    document.getElementById('backupFileBtn').addEventListener('click', () => {
+      fileInput.click();
+    });
+    fileInput.addEventListener('change', e => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          importJsonString(reader.result);
+        } catch (_) {
+          alert('Не удалось прочитать файл. Убедитесь, что выбран файл экспорта статистики.');
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    });
+
+    // Import from textarea
+    document.getElementById('backupApplyTextBtn').addEventListener('click', () => {
+      const raw = (document.getElementById('backupImportArea').value || '').trim();
+      if (!raw) {
+        alert('Сначала вставьте текст JSON в поле ниже.');
+        return;
+      }
+      try {
+        importJsonString(raw);
+      } catch (_) {
+        const looksCut = !raw.endsWith('}');
+        alert(
+          looksCut
+            ? `Текст скопировался не до конца (вставлено ${raw.length} симв., нет закрывающей скобки "}"). Попробуйте перенести через файл кнопкой «Скачать (старый браузер)».`
+            : 'Некорректный формат JSON. Проверьте, что вставлен полный текст без лишних символов.'
+        );
+      }
+    });
+
+    return modal;
+  }
+
+  function openBackupModal() {
+    const modal = ensureBackupModal();
+    const compactJson = JSON.stringify(store);
+    const fileName = `ep-stats-${getTodayKey()}.json`;
+
+    const exportArea = document.getElementById('backupExportArea');
+    exportArea.value = compactJson;
+
+    const sizeLabel = document.getElementById('backupSizeLabel');
+    sizeLabel.textContent = `Размер: ${compactJson.length} симв.`;
+
+    const dataLink = document.getElementById('backupDataLink');
+    dataLink.href = 'data:application/octet-stream;charset=utf-8,' + encodeURIComponent(compactJson);
+    dataLink.setAttribute('download', fileName);
+
+    document.getElementById('backupCopyStatus').textContent = '';
+    document.getElementById('backupImportArea').value = '';
+    modal.classList.remove('hidden');
+  }
+
+  function closeBackupModal() {
+    const modal = document.getElementById('backupModal');
+    if (modal) modal.classList.add('hidden');
   }
 
   // ==================== RENDERING ====================
@@ -469,8 +672,8 @@
 
     const topicCards = window.EP_TOPICS.map(topic => {
       const qs = window.EP_QUESTIONS.filter(q => q.topic === topic.id);
-      const okCount = qs.filter(q => store.progress[q.id]?.status === 'correct').length;
-      const errCount = qs.filter(q => store.progress[q.id]?.status === 'wrong').length;
+      const okCount = qs.filter(q => store.progress[q.id] && store.progress[q.id].status === 'correct').length;
+      const errCount = qs.filter(q => store.progress[q.id] && store.progress[q.id].status === 'wrong').length;
       const okPct = (okCount / qs.length) * 100;
       const errPct = (errCount / qs.length) * 100;
       const done = okCount + errCount;
@@ -567,79 +770,101 @@
       });
     });
 
-    document.getElementById('openStatsQuickBtn')?.addEventListener('click', () => {
-      activeTab = 'stats';
-      render();
-      window.scrollTo({ top: 0, behavior: 'instant' });
-    });
-
-    document.getElementById('startAllTrainingBtn')?.addEventListener('click', () => {
-      startSession({
-        mode: 'training',
-        title: 'Все вопросы (Марафон)',
-        subtitle: `Полная база • ${window.EP_QUESTIONS.length} вопросов`,
-        questions: window.EP_QUESTIONS.slice(),
-        timed: false,
-        instantFeedback: true
+    const openStatsBtn = document.getElementById('openStatsQuickBtn');
+    if (openStatsBtn) {
+      openStatsBtn.addEventListener('click', () => {
+        activeTab = 'stats';
+        render();
+        window.scrollTo({ top: 0, behavior: 'instant' });
       });
-    });
+    }
 
-    document.getElementById('startVisualOnlyBtn')?.addEventListener('click', () => {
-      const qs = window.EP_QUESTIONS.filter(q => q.diagram || q.optionsAreDiagrams);
-      startSession({
-        mode: 'training',
-        title: 'Вопросы со схемами, УГО и графиками',
-        subtitle: `Визуальная тренировка • ${qs.length} вопросов`,
-        questions: qs,
-        timed: false,
-        instantFeedback: true
+    const startAllBtn = document.getElementById('startAllTrainingBtn');
+    if (startAllBtn) {
+      startAllBtn.addEventListener('click', () => {
+        startSession({
+          mode: 'training',
+          title: 'Все вопросы (Марафон)',
+          subtitle: `Полная база • ${window.EP_QUESTIONS.length} вопросов`,
+          questions: window.EP_QUESTIONS.slice(),
+          timed: false,
+          instantFeedback: true
+        });
       });
-    });
+    }
 
-    document.getElementById('openNotesFromHomeBtn')?.addEventListener('click', () => {
-      openNotesModal(null);
-    });
-
-    document.getElementById('practiceMistakesBtn')?.addEventListener('click', () => {
-      const ids = Object.keys(store.progress).map(Number).filter(id => store.progress[id].status === 'wrong');
-      if (!ids.length) return;
-      startSession({
-        mode: 'training',
-        title: 'Работа над ошибками',
-        subtitle: `Повторение • ${ids.length} вопр.`,
-        questions: ids.map(id => QUESTION_MAP[id]).filter(Boolean),
-        timed: false,
-        instantFeedback: true
+    const visualBtn = document.getElementById('startVisualOnlyBtn');
+    if (visualBtn) {
+      visualBtn.addEventListener('click', () => {
+        const qs = window.EP_QUESTIONS.filter(q => q.diagram || q.optionsAreDiagrams);
+        startSession({
+          mode: 'training',
+          title: 'Вопросы со схемами, УГО и графиками',
+          subtitle: `Визуальная тренировка • ${qs.length} вопросов`,
+          questions: qs,
+          timed: false,
+          instantFeedback: true
+        });
       });
-    });
+    }
 
-    document.getElementById('practiceBookmarksBtn')?.addEventListener('click', () => {
-      if (!store.bookmarks.length) return;
-      startSession({
-        mode: 'training',
-        title: 'Избранные вопросы',
-        subtitle: `Закладки • ${store.bookmarks.length} вопр.`,
-        questions: store.bookmarks.map(id => QUESTION_MAP[id]).filter(Boolean),
-        timed: false,
-        instantFeedback: true
+    const notesHomeBtn = document.getElementById('openNotesFromHomeBtn');
+    if (notesHomeBtn) {
+      notesHomeBtn.addEventListener('click', () => openNotesModal(null));
+    }
+
+    const mistakesBtn = document.getElementById('practiceMistakesBtn');
+    if (mistakesBtn) {
+      mistakesBtn.addEventListener('click', () => {
+        const ids = Object.keys(store.progress).map(Number).filter(id => store.progress[id].status === 'wrong');
+        if (!ids.length) return;
+        startSession({
+          mode: 'training',
+          title: 'Работа над ошибками',
+          subtitle: `Повторение • ${ids.length} вопр.`,
+          questions: ids.map(id => QUESTION_MAP[id]).filter(Boolean),
+          timed: false,
+          instantFeedback: true
+        });
       });
-    });
+    }
 
-    document.getElementById('shuffleOptToggle')?.addEventListener('change', e => {
-      store.shuffleOptions = e.target.checked;
-      saveStore();
-    });
+    const bookmarksBtn = document.getElementById('practiceBookmarksBtn');
+    if (bookmarksBtn) {
+      bookmarksBtn.addEventListener('click', () => {
+        if (!store.bookmarks.length) return;
+        startSession({
+          mode: 'training',
+          title: 'Избранные вопросы',
+          subtitle: `Закладки • ${store.bookmarks.length} вопр.`,
+          questions: store.bookmarks.map(id => QUESTION_MAP[id]).filter(Boolean),
+          timed: false,
+          instantFeedback: true
+        });
+      });
+    }
 
-    document.getElementById('resetProgressBtn')?.addEventListener('click', () => {
-      if (confirm('Сбросить всю статистику, прогресс тренировок и результаты билетов?')) {
-        resetAllStats();
-      }
-    });
+    const shuffleToggle = document.getElementById('shuffleOptToggle');
+    if (shuffleToggle) {
+      shuffleToggle.addEventListener('change', e => {
+        store.shuffleOptions = e.target.checked;
+        saveStore();
+      });
+    }
+
+    const resetBtn = document.getElementById('resetProgressBtn');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        if (confirm('Сбросить всю статистику, прогресс тренировок и результаты билетов?')) {
+          resetAllStats();
+        }
+      });
+    }
   }
 
   // -------------------- MODE 2: PDD TICKETS HOME --------------------
   function renderTicketsHome() {
-    const passedCount = window.EP_TICKETS.filter(t => store.tickets[t.id]?.passed).length;
+    const passedCount = window.EP_TICKETS.filter(t => store.tickets[t.id] && store.tickets[t.id].passed).length;
 
     const cards = window.EP_TICKETS.map(t => {
       const rec = store.tickets[t.id];
@@ -691,10 +916,13 @@
   }
 
   function bindTicketsHomeEvents() {
-    document.getElementById('instantExamToggle')?.addEventListener('change', e => {
-      store.instantFeedbackExam = e.target.checked;
-      saveStore();
-    });
+    const instantToggle = document.getElementById('instantExamToggle');
+    if (instantToggle) {
+      instantToggle.addEventListener('change', e => {
+        store.instantFeedbackExam = e.target.checked;
+        saveStore();
+      });
+    }
 
     document.querySelectorAll('.ticket-card').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -764,25 +992,34 @@
   }
 
   function bindRandomHomeEvents() {
-    document.getElementById('randomTimerToggle')?.addEventListener('change', e => {
-      store.randomTimer = e.target.checked;
-      saveStore();
-    });
-    document.getElementById('randomInstantToggle')?.addEventListener('change', e => {
-      store.instantFeedbackExam = e.target.checked;
-      saveStore();
-    });
-    document.getElementById('startRandomBtn')?.addEventListener('click', () => {
-      const qs = shuffleArray(window.EP_QUESTIONS).slice(0, 20);
-      startSession({
-        mode: 'random',
-        title: 'Случайный зачёт (20 вопросов)',
-        subtitle: 'Вперемешку из всей базы',
-        questions: qs,
-        timed: store.randomTimer,
-        instantFeedback: store.instantFeedbackExam
+    const timerToggle = document.getElementById('randomTimerToggle');
+    if (timerToggle) {
+      timerToggle.addEventListener('change', e => {
+        store.randomTimer = e.target.checked;
+        saveStore();
       });
-    });
+    }
+    const instantToggle = document.getElementById('randomInstantToggle');
+    if (instantToggle) {
+      instantToggle.addEventListener('change', e => {
+        store.instantFeedbackExam = e.target.checked;
+        saveStore();
+      });
+    }
+    const startBtn = document.getElementById('startRandomBtn');
+    if (startBtn) {
+      startBtn.addEventListener('click', () => {
+        const qs = shuffleArray(window.EP_QUESTIONS).slice(0, 20);
+        startSession({
+          mode: 'random',
+          title: 'Случайный зачёт (20 вопросов)',
+          subtitle: 'Вперемешку из всей базы',
+          questions: qs,
+          timed: store.randomTimer,
+          instantFeedback: store.instantFeedbackExam
+        });
+      });
+    }
   }
 
   // -------------------- MODE 4: STATISTICS DASHBOARD --------------------
@@ -844,7 +1081,7 @@
     const todayKey = getTodayKey();
     const todayRec = st.daily[todayKey] || { total: 0, correct: 0, wrong: 0, timeSec: 0 };
     const todayAcc = todayRec.total > 0 ? Math.round((todayRec.correct / todayRec.total) * 100) : 0;
-    const passedTickets = window.EP_TICKETS.filter(t => store.tickets[t.id]?.passed).length;
+    const passedTickets = window.EP_TICKETS.filter(t => store.tickets[t.id] && store.tickets[t.id].passed).length;
 
     const days = [];
     for (let i = 13; i >= 0; i--) {
@@ -853,14 +1090,13 @@
       d.setDate(d.getDate() - i);
       const key = getTodayKey(d.getTime());
       const rec = st.daily[key] || { total: 0, correct: 0, wrong: 0, timeSec: 0 };
-      days.push({
+      days.push(Object.assign({
         key,
         label: `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`,
-        isToday: i === 0,
-        ...rec
-      });
+        isToday: i === 0
+      }, rec));
     }
-    const maxDayTotal = Math.max(1, ...days.map(d => d.total));
+    const maxDayTotal = Math.max.apply(null, [1].concat(days.map(d => d.total)));
     const sum14Days = days.reduce((s, d) => s + d.total, 0);
 
     const activityBarsHtml = days.map(d => {
@@ -995,11 +1231,7 @@
           <p class="section-subtitle">Полная аналитика ваших ответов: сколько решено, с какой точностью, где ошибки и динамика по дням.</p>
         </div>
         <div class="action-group">
-          <button class="btn btn-sm" id="exportStatsBtn" type="button">Экспорт JSON</button>
-          <button class="btn btn-sm" id="copyStatsBtn" type="button">Копировать</button>
-          <button class="btn btn-sm" id="importStatsBtn" type="button">Импорт файла</button>
-          <button class="btn btn-sm" id="pasteStatsBtn" type="button">Вставить</button>
-          <input type="file" id="importStatsInput" accept=".json,.txt,application/json,text/plain" class="hidden" />
+          <button class="btn btn-sm btn-primary" id="openBackupModalBtn" type="button">Экспорт / Импорт</button>
           <button class="btn btn-sm btn-danger-ghost" id="resetAllStatsBtn" type="button">Сбросить всё</button>
         </div>
       </div>
@@ -1133,121 +1365,41 @@
       });
     });
 
-    document.getElementById('trainFilteredQsBtn')?.addEventListener('click', () => {
-      const qs = getFilteredStatsQuestions(statsQFilter);
-      if (!qs.length) return;
-      const titles = {
-        problems: 'Проблемные вопросы',
-        solved: 'Повторение решённых вопросов',
-        unseen: 'Новые (нерешённые) вопросы',
-        mastered: 'Повторение выученных вопросов'
-      };
-      startSession({
-        mode: 'training',
-        title: titles[statsQFilter] || 'Выборочная тренировка',
-        subtitle: `Из статистики • ${qs.length} вопр.`,
-        questions: qs,
-        timed: false,
-        instantFeedback: true
+    const trainBtn = document.getElementById('trainFilteredQsBtn');
+    if (trainBtn) {
+      trainBtn.addEventListener('click', () => {
+        const qs = getFilteredStatsQuestions(statsQFilter);
+        if (!qs.length) return;
+        const titles = {
+          problems: 'Проблемные вопросы',
+          solved: 'Повторение решённых вопросов',
+          unseen: 'Новые (нерешённые) вопросы',
+          mastered: 'Повторение выученных вопросов'
+        };
+        startSession({
+          mode: 'training',
+          title: titles[statsQFilter] || 'Выборочная тренировка',
+          subtitle: `Из статистики • ${qs.length} вопр.`,
+          questions: qs,
+          timed: false,
+          instantFeedback: true
+        });
       });
-    });
+    }
 
-    // Экспорт файла (с поддержкой Android и задержкой удаления blob-ссылки)
-    document.getElementById('exportStatsBtn')?.addEventListener('click', async () => {
-      const json = JSON.stringify(store, null, 2);
-      const fileName = `ep-stats-${getTodayKey()}.json`;
-      const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const backupBtn = document.getElementById('openBackupModalBtn');
+    if (backupBtn) {
+      backupBtn.addEventListener('click', openBackupModal);
+    }
 
-      // На телефоне пробуем нативный Share как .txt (Android блокирует .json в Web Share)
-      if (isMobile && navigator.canShare) {
-        try {
-          const txtFile = new File([json], `ep-stats-${getTodayKey()}.txt`, { type: 'text/plain' });
-          if (navigator.canShare({ files: [txtFile] })) {
-            await navigator.share({ files: [txtFile], title: 'Статистика ЭП Зачёт' });
-            return;
-          }
-        } catch (err) {
-          if (err && err.name === 'AbortError') return;
+    const resetBtn = document.getElementById('resetAllStatsBtn');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        if (confirm('Удалить всю статистику, историю ответов, сессии и результаты билетов? Это действие нельзя отменить.')) {
+          resetAllStats();
         }
-      }
-
-      // Обычное скачивание (ссылка живёт 60 сек, чтобы Android успел скачать)
-      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      a.rel = 'noopener';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => {
-        a.remove();
-        URL.revokeObjectURL(url);
-      }, 60000);
-    });
-
-    // Копировать бэкап в буфер обмена (работает в любом браузере/WebView)
-    document.getElementById('copyStatsBtn')?.addEventListener('click', async e => {
-      const btn = e.currentTarget;
-      const json = JSON.stringify(store);
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(json);
-        } else {
-          const ta = document.createElement('textarea');
-          ta.value = json;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          ta.remove();
-        }
-        const orig = btn.textContent;
-        btn.textContent = '✓ Скопировано';
-        setTimeout(() => { btn.textContent = orig; }, 1800);
-      } catch (_) {
-        prompt('Скопируйте этот текст статистики:', json);
-      }
-    });
-
-    // Импорт из файла (.json или .txt)
-    const importInput = document.getElementById('importStatsInput');
-    document.getElementById('importStatsBtn')?.addEventListener('click', () => {
-      importInput?.click();
-    });
-
-    importInput?.addEventListener('change', e => {
-      const file = e.target.files && e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          importJsonString(reader.result);
-        } catch (_) {
-          alert('Не удалось прочитать файл статистики. Убедитесь, что это корректный экспорт.');
-        }
-      };
-      reader.readAsText(file);
-      e.target.value = '';
-    });
-
-    // Вставить скопированный JSON текстом
-    document.getElementById('pasteStatsBtn')?.addEventListener('click', () => {
-      const raw = prompt('Вставьте скопированный JSON статистики:');
-      if (!raw || !raw.trim()) return;
-      try {
-        importJsonString(raw.trim());
-      } catch (_) {
-        alert('Некорректный формат JSON. Убедитесь, что вы вставили текст целиком.');
-      }
-    });
-
-    document.getElementById('resetAllStatsBtn')?.addEventListener('click', () => {
-      if (confirm('Удалить всю статистику, историю ответов, сессии и результаты билетов? Это действие нельзя отменить.')) {
-        resetAllStats();
-      }
-    });
+      });
+    }
   }
 
   // -------------------- QUIZ VIEW --------------------
@@ -1495,19 +1647,62 @@
 
   function bindQuizEvents() {
     if (session.finished) {
-      document.getElementById('resBackBtn')?.addEventListener('click', () => {
-        session = null;
-        render();
-      });
-      document.getElementById('resStatsBtn')?.addEventListener('click', () => {
-        session = null;
-        activeTab = 'stats';
-        render();
-        window.scrollTo({ top: 0, behavior: 'instant' });
-      });
-      document.getElementById('resRetryBtn')?.addEventListener('click', () => {
-        if (session.mode === 'ticket') {
-          const t = window.EP_TICKETS.find(x => x.id === session.ticketId);
+      const resBackBtn = document.getElementById('resBackBtn');
+      if (resBackBtn) {
+        resBackBtn.addEventListener('click', () => {
+          session = null;
+          render();
+        });
+      }
+      const resStatsBtn = document.getElementById('resStatsBtn');
+      if (resStatsBtn) {
+        resStatsBtn.addEventListener('click', () => {
+          session = null;
+          activeTab = 'stats';
+          render();
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        });
+      }
+      const resRetryBtn = document.getElementById('resRetryBtn');
+      if (resRetryBtn) {
+        resRetryBtn.addEventListener('click', () => {
+          if (session.mode === 'ticket') {
+            const t = window.EP_TICKETS.find(x => x.id === session.ticketId);
+            startSession({
+              mode: 'ticket',
+              ticketId: t.id,
+              title: t.title,
+              subtitle: 'Зачёт по билету • 20 вопросов',
+              questions: t.questionIds.map(id => QUESTION_MAP[id]),
+              timed: true,
+              instantFeedback: store.instantFeedbackExam
+            });
+          } else if (session.mode === 'random') {
+            startSession({
+              mode: 'random',
+              title: 'Случайный зачёт (20 вопросов)',
+              subtitle: 'Вперемешку из всей базы',
+              questions: shuffleArray(window.EP_QUESTIONS).slice(0, 20),
+              timed: store.randomTimer,
+              instantFeedback: store.instantFeedbackExam
+            });
+          } else {
+            startSession({
+              mode: 'training',
+              title: session.title,
+              subtitle: session.subtitle,
+              questions: session.items.map(i => i.q),
+              timed: false,
+              instantFeedback: true
+            });
+          }
+        });
+      }
+      const resNextBtn = document.getElementById('resNextTicketBtn');
+      if (resNextBtn) {
+        resNextBtn.addEventListener('click', () => {
+          const nextId = (session.ticketId % window.EP_TICKETS.length) + 1;
+          const t = window.EP_TICKETS.find(x => x.id === nextId);
           startSession({
             mode: 'ticket',
             ticketId: t.id,
@@ -1517,51 +1712,23 @@
             timed: true,
             instantFeedback: store.instantFeedbackExam
           });
-        } else if (session.mode === 'random') {
-          startSession({
-            mode: 'random',
-            title: 'Случайный зачёт (20 вопросов)',
-            subtitle: 'Вперемешку из всей базы',
-            questions: shuffleArray(window.EP_QUESTIONS).slice(0, 20),
-            timed: store.randomTimer,
-            instantFeedback: store.instantFeedbackExam
-          });
-        } else {
+        });
+      }
+      const resMistakesBtn = document.getElementById('resPracticeMistakesBtn');
+      if (resMistakesBtn) {
+        resMistakesBtn.addEventListener('click', () => {
+          const missed = session.items.filter(it => !it.isCorrect).map(it => it.q);
+          if (!missed.length) return;
           startSession({
             mode: 'training',
-            title: session.title,
-            subtitle: session.subtitle,
-            questions: session.items.map(i => i.q),
+            title: `Разбор ошибок (${missed.length})`,
+            subtitle: 'Повторное прохождение ошибок',
+            questions: missed,
             timed: false,
             instantFeedback: true
           });
-        }
-      });
-      document.getElementById('resNextTicketBtn')?.addEventListener('click', () => {
-        const nextId = (session.ticketId % window.EP_TICKETS.length) + 1;
-        const t = window.EP_TICKETS.find(x => x.id === nextId);
-        startSession({
-          mode: 'ticket',
-          ticketId: t.id,
-          title: t.title,
-          subtitle: 'Зачёт по билету • 20 вопросов',
-          questions: t.questionIds.map(id => QUESTION_MAP[id]),
-          timed: true,
-          instantFeedback: store.instantFeedbackExam
         });
-      });
-      document.getElementById('resPracticeMistakesBtn')?.addEventListener('click', () => {
-        const missed = session.items.filter(it => !it.isCorrect).map(it => it.q);
-        if (!missed.length) return;
-        startSession({
-          mode: 'training',
-          title: `Разбор ошибок (${missed.length})`,
-          subtitle: 'Повторное прохождение ошибок',
-          questions: missed,
-          timed: false,
-          instantFeedback: true
-        });
-      });
+      }
       document.querySelectorAll('[data-rev-filter]').forEach(btn => {
         btn.addEventListener('click', () => {
           session.reviewFilter = btn.dataset.revFilter;
@@ -1574,34 +1741,48 @@
       return;
     }
 
-    document.getElementById('exitQuizBtn')?.addEventListener('click', () => {
-      recordPartialSessionTime();
-      clearTimer();
-      session = null;
-      render();
-    });
-
-    document.getElementById('finishQuizBtn')?.addEventListener('click', () => finishSession(false));
-    document.getElementById('finishBottomBtn')?.addEventListener('click', () => finishSession(false));
-
-    document.getElementById('prevQBtn')?.addEventListener('click', () => {
-      if (session.index > 0) {
-        session.index -= 1;
+    const exitBtn = document.getElementById('exitQuizBtn');
+    if (exitBtn) {
+      exitBtn.addEventListener('click', () => {
+        recordPartialSessionTime();
+        clearTimer();
+        session = null;
         render();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    });
-    document.getElementById('nextQBtn')?.addEventListener('click', () => {
-      if (session.index < session.items.length - 1) {
-        session.index += 1;
-        render();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    });
+      });
+    }
 
-    document.getElementById('bookmarkBtn')?.addEventListener('click', () => {
-      toggleBookmark(session.items[session.index].q.id);
-    });
+    const finishBtn = document.getElementById('finishQuizBtn');
+    if (finishBtn) finishBtn.addEventListener('click', () => finishSession(false));
+    const finishBottomBtn = document.getElementById('finishBottomBtn');
+    if (finishBottomBtn) finishBottomBtn.addEventListener('click', () => finishSession(false));
+
+    const prevBtn = document.getElementById('prevQBtn');
+    if (prevBtn) {
+      prevBtn.addEventListener('click', () => {
+        if (session.index > 0) {
+          session.index -= 1;
+          render();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      });
+    }
+    const nextBtn = document.getElementById('nextQBtn');
+    if (nextBtn) {
+      nextBtn.addEventListener('click', () => {
+        if (session.index < session.items.length - 1) {
+          session.index += 1;
+          render();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      });
+    }
+
+    const bmBtn = document.getElementById('bookmarkBtn');
+    if (bmBtn) {
+      bmBtn.addEventListener('click', () => {
+        toggleBookmark(session.items[session.index].q.id);
+      });
+    }
 
     document.querySelectorAll('[data-jump]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1614,21 +1795,30 @@
       btn.addEventListener('click', () => selectOption(Number(btn.dataset.opt)));
     });
 
-    document.getElementById('multiSubmitBtn')?.addEventListener('click', submitMulti);
+    const multiBtn = document.getElementById('multiSubmitBtn');
+    if (multiBtn) multiBtn.addEventListener('click', submitMulti);
 
-    document.getElementById('mainDiagramBox')?.addEventListener('click', () => {
-      const q = session.items[session.index].q;
-      openZoomModal(q.question, window.EP_DIAGRAMS[q.diagram]);
-    });
+    const diagramBox = document.getElementById('mainDiagramBox');
+    if (diagramBox) {
+      diagramBox.addEventListener('click', () => {
+        const q = session.items[session.index].q;
+        openZoomModal(q.question, window.EP_DIAGRAMS[q.diagram]);
+      });
+    }
 
-    document.getElementById('openQuestionNoteBtn')?.addEventListener('click', e => {
-      const noteId = e.currentTarget.dataset.noteId;
-      openNotesModal(noteId);
-    });
+    const noteBtn = document.getElementById('openQuestionNoteBtn');
+    if (noteBtn) {
+      noteBtn.addEventListener('click', e => {
+        const noteId = e.currentTarget.dataset.noteId;
+        openNotesModal(noteId);
+      });
+    }
 
     const activeTile = document.querySelector('.pdd-tile.current');
-    if (activeTile && session.items.length > 24) {
-      activeTile.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    if (activeTile && session.items.length > 24 && activeTile.scrollIntoView) {
+      try {
+        activeTile.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      } catch (_) {}
     }
   }
 
@@ -1840,12 +2030,12 @@
     if (tocBtn && toc) {
       tocBtn.classList.add('active');
       const targetLeft = tocBtn.offsetLeft - (toc.clientWidth - tocBtn.offsetWidth) / 2;
-      toc.scrollTo({ left: Math.max(0, targetLeft), behavior });
+      try { toc.scrollTo({ left: Math.max(0, targetLeft), behavior }); } catch (_) { toc.scrollLeft = Math.max(0, targetLeft); }
     }
     if (sec && body) {
       sec.classList.add('focused');
       const targetTop = sec.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 12;
-      body.scrollTo({ top: Math.max(0, targetTop), behavior });
+      try { body.scrollTo({ top: Math.max(0, targetTop), behavior }); } catch (_) { body.scrollTop = Math.max(0, targetTop); }
     }
   }
 
@@ -1924,15 +2114,19 @@
     const searchOpen = !document.getElementById('searchModal').classList.contains('hidden');
     const zoomOpen = !document.getElementById('zoomModal').classList.contains('hidden');
     const notesOpen = !document.getElementById('notesModal').classList.contains('hidden');
+    const backupEl = document.getElementById('backupModal');
+    const backupOpen = backupEl && !backupEl.classList.contains('hidden');
+
     if (e.key === 'Escape') {
-      if (zoomOpen) closeZoomModal();
+      if (backupOpen) closeBackupModal();
+      else if (zoomOpen) closeZoomModal();
       else if (notesOpen) closeNotesModal();
       else if (searchOpen) closeSearchModal();
       return;
     }
 
-    if (searchOpen || zoomOpen || notesOpen || !session || session.finished) return;
-    if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+    if (backupOpen || searchOpen || zoomOpen || notesOpen || !session || session.finished) return;
+    if (document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
 
     const item = session.items[session.index];
     const num = Number(e.key);
