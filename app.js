@@ -299,7 +299,6 @@
     const passed = total === 20 ? correctCount >= PASS_MIN_SCORE : correctCount / total >= 0.6;
     const dayKey = getTodayKey();
 
-    // Save time
     if (!session.timeRecorded) {
       const cappedSec = Math.min(7200, session.elapsedSec);
       if (!store.stats.daily[dayKey]) {
@@ -310,7 +309,6 @@
       session.timeRecorded = true;
     }
 
-    // Save unified session history
     store.stats.sessions.unshift({
       mode: session.mode,
       title: session.title,
@@ -416,6 +414,16 @@
     else store.bookmarks.push(qId);
     saveStore();
     render();
+  }
+
+  function importJsonString(rawText) {
+    const parsed = JSON.parse(String(rawText));
+    if (!parsed || typeof parsed !== 'object') throw new Error('Invalid JSON');
+    store = normalizeStore(parsed);
+    saveStore();
+    applyTheme();
+    render();
+    alert('Статистика успешно восстановлена!');
   }
 
   // ==================== RENDERING ====================
@@ -789,7 +797,6 @@
         .sort((a, b) => {
           const pa = store.progress[a.id];
           const pb = store.progress[b.id];
-          // Current mistakes first, then by wrongCount desc, then by accuracy asc
           const curA = pa.status === 'wrong' ? 1 : 0;
           const curB = pb.status === 'wrong' ? 1 : 0;
           if (curB !== curA) return curB - curA;
@@ -839,7 +846,6 @@
     const todayAcc = todayRec.total > 0 ? Math.round((todayRec.correct / todayRec.total) * 100) : 0;
     const passedTickets = window.EP_TICKETS.filter(t => store.tickets[t.id]?.passed).length;
 
-    // 14-day activity data
     const days = [];
     for (let i = 13; i >= 0; i--) {
       const d = new Date();
@@ -880,7 +886,6 @@
       `;
     }).join('');
 
-    // Per-topic analytics
     const topicRowsHtml = window.EP_TOPICS.map(topic => {
       const qs = window.EP_QUESTIONS.filter(q => q.topic === topic.id);
       let attempts = 0;
@@ -927,7 +932,6 @@
       `;
     }).join('');
 
-    // Filtered questions list
     const filteredQs = getFilteredStatsQuestions(statsQFilter);
     const questionsListHtml = filteredQs.length
       ? filteredQs.map(q => {
@@ -964,7 +968,6 @@
         }).join('')
       : `<div class="empty-stats-note">В этой категории пока нет вопросов.</div>`;
 
-    // Session log
     const filteredSessions = statsSessionFilter === 'all'
       ? st.sessions
       : st.sessions.filter(s => s.mode === statsSessionFilter);
@@ -993,8 +996,10 @@
         </div>
         <div class="action-group">
           <button class="btn btn-sm" id="exportStatsBtn" type="button">Экспорт JSON</button>
-          <button class="btn btn-sm" id="importStatsBtn" type="button">Импорт JSON</button>
-          <input type="file" id="importStatsInput" accept=".json,application/json" class="hidden" />
+          <button class="btn btn-sm" id="copyStatsBtn" type="button">Копировать</button>
+          <button class="btn btn-sm" id="importStatsBtn" type="button">Импорт файла</button>
+          <button class="btn btn-sm" id="pasteStatsBtn" type="button">Вставить</button>
+          <input type="file" id="importStatsInput" accept=".json,.txt,application/json,text/plain" class="hidden" />
           <button class="btn btn-sm btn-danger-ghost" id="resetAllStatsBtn" type="button">Сбросить всё</button>
         </div>
       </div>
@@ -1147,18 +1152,66 @@
       });
     });
 
-    document.getElementById('exportStatsBtn')?.addEventListener('click', () => {
-      const blob = new Blob([JSON.stringify(store, null, 2)], { type: 'application/json' });
+    // Экспорт файла (с поддержкой Android и задержкой удаления blob-ссылки)
+    document.getElementById('exportStatsBtn')?.addEventListener('click', async () => {
+      const json = JSON.stringify(store, null, 2);
+      const fileName = `ep-stats-${getTodayKey()}.json`;
+      const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+      // На телефоне пробуем нативный Share как .txt (Android блокирует .json в Web Share)
+      if (isMobile && navigator.canShare) {
+        try {
+          const txtFile = new File([json], `ep-stats-${getTodayKey()}.txt`, { type: 'text/plain' });
+          if (navigator.canShare({ files: [txtFile] })) {
+            await navigator.share({ files: [txtFile], title: 'Статистика ЭП Зачёт' });
+            return;
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+      }
+
+      // Обычное скачивание (ссылка живёт 60 сек, чтобы Android успел скачать)
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `ep-stats-${getTodayKey()}.json`;
+      a.download = fileName;
+      a.rel = 'noopener';
       document.body.appendChild(a);
       a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 60000);
     });
 
+    // Копировать бэкап в буфер обмена (работает в любом браузере/WebView)
+    document.getElementById('copyStatsBtn')?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      const json = JSON.stringify(store);
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(json);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = json;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        const orig = btn.textContent;
+        btn.textContent = '✓ Скопировано';
+        setTimeout(() => { btn.textContent = orig; }, 1800);
+      } catch (_) {
+        prompt('Скопируйте этот текст статистики:', json);
+      }
+    });
+
+    // Импорт из файла (.json или .txt)
     const importInput = document.getElementById('importStatsInput');
     document.getElementById('importStatsBtn')?.addEventListener('click', () => {
       importInput?.click();
@@ -1170,19 +1223,24 @@
       const reader = new FileReader();
       reader.onload = () => {
         try {
-          const parsed = JSON.parse(String(reader.result));
-          if (!parsed || typeof parsed !== 'object') throw new Error('Invalid JSON');
-          store = normalizeStore(parsed);
-          saveStore();
-          applyTheme();
-          render();
-          alert('Статистика успешно импортирована!');
+          importJsonString(reader.result);
         } catch (_) {
-          alert('Не удалось прочитать файл статистики. Убедитесь, что это корректный JSON-экспорт.');
+          alert('Не удалось прочитать файл статистики. Убедитесь, что это корректный экспорт.');
         }
       };
       reader.readAsText(file);
       e.target.value = '';
+    });
+
+    // Вставить скопированный JSON текстом
+    document.getElementById('pasteStatsBtn')?.addEventListener('click', () => {
+      const raw = prompt('Вставьте скопированный JSON статистики:');
+      if (!raw || !raw.trim()) return;
+      try {
+        importJsonString(raw.trim());
+      } catch (_) {
+        alert('Некорректный формат JSON. Убедитесь, что вы вставили текст целиком.');
+      }
     });
 
     document.getElementById('resetAllStatsBtn')?.addEventListener('click', () => {
@@ -1568,7 +1626,6 @@
       openNotesModal(noteId);
     });
 
-    // Keep active tile visible in scrollable strip
     const activeTile = document.querySelector('.pdd-tile.current');
     if (activeTile && session.items.length > 24) {
       activeTile.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
